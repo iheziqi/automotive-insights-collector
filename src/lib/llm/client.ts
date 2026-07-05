@@ -1,9 +1,20 @@
 import OpenAI from "openai";
 
-const client = new OpenAI({
-  baseURL: process.env.LLM_BASE_URL || "https://api.deepseek.com",
-  apiKey: process.env.LLM_API_KEY || "",
-});
+let _client: OpenAI | null = null;
+
+function getClient(): OpenAI {
+  if (!_client) {
+    const apiKey = process.env.LLM_API_KEY;
+    if (!apiKey) {
+      throw new Error("[LLM] 缺少 API Key！请在 .env.local 中设置 LLM_API_KEY=sk-xxx");
+    }
+    _client = new OpenAI({
+      baseURL: process.env.LLM_BASE_URL || "https://api.deepseek.com",
+      apiKey,
+    });
+  }
+  return _client;
+}
 
 const MODEL = process.env.LLM_MODEL || "deepseek-chat";
 
@@ -34,7 +45,7 @@ export async function analyzeArticle(
   title: string,
   content: string
 ): Promise<ArticleAnalysis & { keep: boolean }> {
-  const response = await client.chat.completions.create({
+  const response = await getClient().chat.completions.create({
     model: MODEL,
     messages: [
       { role: "system", content: ANALYSIS_SYSTEM_PROMPT },
@@ -102,7 +113,7 @@ export async function generateWeeklyReport(
     )
     .join("\n\n");
 
-  const response = await client.chat.completions.create({
+  const response = await getClient().chat.completions.create({
     model: MODEL,
     messages: [
       { role: "system", content: WEEKLY_SUMMARY_PROMPT },

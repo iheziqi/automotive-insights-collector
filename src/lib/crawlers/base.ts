@@ -2,8 +2,9 @@
  * 爬虫基类 - 定义统一的爬虫接口和通用逻辑
  */
 
+import { eq } from "drizzle-orm";
 import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
-import type * as schema from "@/lib/db/schema";
+import * as schema from "@/lib/db/schema";
 
 export interface CrawledItem {
   title: string;
@@ -34,9 +35,12 @@ export abstract class BaseCrawler {
 
       for (const item of list) {
         // 去重
-        const existing = db.query.articles.findFirst({
-          where: (articles, helpers) => helpers.eq(articles.url, item.url),
-        });
+        const existing = db
+          .select()
+          .from(schema.articles)
+          .where(eq(schema.articles.url, item.url))
+          .get();
+
         if (existing) continue;
 
         try {
