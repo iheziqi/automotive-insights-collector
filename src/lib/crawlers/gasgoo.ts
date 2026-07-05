@@ -129,9 +129,19 @@ export class GasgooCrawler extends BaseCrawler {
 
   /**
    * 重写 collect：RSS 自带完整正文，无需二次请求详情页。
+   *
+   * 去重策略（按优先级）：
+   * 1. pubDate 时间窗口过滤 —— 丢弃 N 天前的旧文章，省掉后续解析和 DB 查询
+   * 2. 内存 Set 去重 —— 防止同次采集跨频道重复
+   * 3. DB 历史去重 —— 防止跨次采集重复
    */
   async collect(_db: BetterSQLite3Database<typeof dbSchema>, maxPages = 3): Promise<CrawledItem[]> {
     const allItems: CrawledItem[] = [];
+    const seenUrls = new Set<string>(); // P0: 同次采集跨频道去重
+
+    // P1: 只处理最近 N 天的文章
+    const maxAgeDays = parseInt(process.env.CRAWLER_MAX_AGE_DAYS || "3", 10);
+    const minPubTime = Date.now() - maxAgeDays * 86_400_000;
 
     const channels = getActiveChannels();
     const max = Math.min(maxPages, channels.length);
@@ -143,17 +153,38 @@ export class GasgooCrawler extends BaseCrawler {
         console.log(`[盖世汽车 RSS] 频道「${channel.name}」抓取中...`);
         const feed = await parser.parseURL(rssUrl);
 
+        let filteredCount = 0;
+
         for (const item of feed.items) {
           const articleUrl = item.link || "";
           if (!articleUrl) continue;
 
-          // URL 去重
+          // P1: pubDate 时间窗口过滤（放在最前面，成本最低）
+          if (item.pubDate) {
+            const pubTime = new Date(item.pubDate).getTime();
+            if (pubTime < minPubTime) {
+              filteredCount++;
+              continue;
+            }
+          }
+          // 如果 pubDate 不存在，不过滤，留给后续去重兜底
+
+          // P0: 内存去重（同次采集跨频道）
+          if (seenUrls.has(articleUrl)) {
+            console.log(`[盖世 RSS] 跨频道重复，跳过: ${item.title?.slice(0, 40)}`);
+            filteredCount++;
+            continue;
+          }
+          seenUrls.add(articleUrl);
+
+          // 历史 DB 去重（跨次采集）
           const existing = dbInstance
             .select()
             .from(schema.articles)
             .where(eq(schema.articles.url, articleUrl))
             .get();
           if (existing) {
+            filteredCount++;
             continue;
           }
 
@@ -185,7 +216,11 @@ export class GasgooCrawler extends BaseCrawler {
           });
         }
 
-        console.log(`[盖世汽车 RSS] 频道「${channel.name}」完成，新增 ${feed.items.length} 条`);
+        const keptCount = feed.items.length - filteredCount;
+        console.log(
+          `[盖世汽车 RSS] 频道「${channel.name}」完成，` +
+            `原始 ${feed.items.length} 条，过滤 ${filteredCount} 条，有效 ${keptCount} 条`
+        );
       } catch (err) {
         console.warn(`[盖世汽车 RSS] 频道「${channel.name}」失败:`, err);
       }
