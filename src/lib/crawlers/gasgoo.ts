@@ -31,14 +31,44 @@ type CustomItem = {
 
 const parser = new Parser<CustomFeed, CustomItem>();
 
-// 控制器研发部关注的 RSS 频道
-const TARGET_CHANNELS = [
-  { classId: 409, name: "新技术" },
-  { classId: 601, name: "智能网联" },
-  { classId: 501, name: "新能源" },
-  { classId: 108, name: "行业" },
-  { classId: -1, name: "盖世原创" },
+// ==================== 全部 RSS 频道（参考） ====================
+// 在这里可以查看所有可用频道，通过 ACTIVE_CHANNELS 控制实际爬取哪些
+
+const ALL_CHANNELS: Record<string, number> = {
+  新车: 107,
+  行业: 108, // 行业政策、趋势、进出口等
+  车企: 109, // 车企动态、人事变动、投资扩建
+  销量: 110, // 销量分析报道
+  供应链: 103, // 供应商企业动态、采供情况
+  新技术: 409, // ★ 技术研究成果、未来趋势
+  智能网联: 601, // 智能化、网联化（内容较泛，与我们目标有偏差）
+  新能源: 501, // ★ 新能源汽车技术、三电系统
+  上市公司: 901, // 上市公司热点、财报分析
+  盖世原创: -1, // ★ 盖世原创深度报道
+};
+
+// ==================== 实际爬取频道（按需勾选） ====================
+// 注释掉不想爬的频道即可
+
+const ACTIVE_CHANNEL_NAMES: string[] = [
+  "新技术", // ClassId=409  半导体、传感器、域控制器等
+  // "新能源", // ClassId=501  电池、电驱、充电、功率器件
+  "行业", // ClassId=108  政策法规、行业趋势
+  "盖世原创", // ClassId=-1   盖世原创深度报道
+  // "智能网联",     // ClassId=601  内容偏泛，与控制器研发偏差较大
+  "供应链", // ClassId=103  供应商动态，相关性中等
+  // "车企",         // ClassId=109  车企经营动态，定位偏市场
+  // "新车",         // ClassId=107  新车上市信息，非我们关注点
+  // "销量",         // ClassId=110  销量分析，非我们关注点
+  // "上市公司",     // ClassId=901  财经内容，非我们关注点
 ];
+
+function getActiveChannels(): { classId: number; name: string }[] {
+  return ACTIVE_CHANNEL_NAMES.map((name) => ({
+    name,
+    classId: ALL_CHANNELS[name],
+  })).filter((ch) => ch.classId !== undefined);
+}
 
 const RSS_BASE_URL = "https://auto.gasgoo.com/Rss/ClassRss.aspx";
 
@@ -49,7 +79,9 @@ export class GasgooCrawler extends BaseCrawler {
   async fetchList(
     page = 1
   ): Promise<Pick<CrawledItem, "title" | "url" | "author" | "publishedAt">[]> {
-    const channel = TARGET_CHANNELS[(page - 1) % TARGET_CHANNELS.length];
+    const channels = getActiveChannels();
+    if (channels.length === 0) return [];
+    const channel = channels[(page - 1) % channels.length];
     const url = `${RSS_BASE_URL}?ClassId=${channel.classId}`;
 
     try {
@@ -101,8 +133,10 @@ export class GasgooCrawler extends BaseCrawler {
   async collect(_db: BetterSQLite3Database<typeof dbSchema>, maxPages = 3): Promise<CrawledItem[]> {
     const allItems: CrawledItem[] = [];
 
-    for (let page = 1; page <= maxPages; page++) {
-      const channel = TARGET_CHANNELS[(page - 1) % TARGET_CHANNELS.length];
+    const channels = getActiveChannels();
+    const max = Math.min(maxPages, channels.length);
+    for (let i = 0; i < max; i++) {
+      const channel = channels[i];
       const rssUrl = `${RSS_BASE_URL}?ClassId=${channel.classId}`;
 
       try {
