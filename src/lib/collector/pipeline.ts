@@ -12,7 +12,7 @@ import { db, schema } from "@/lib/db";
 import { analyzeArticle } from "@/lib/llm/client";
 import { GasgooCrawler, PatentCrawler } from "@/lib/crawlers";
 import { eq } from "drizzle-orm";
-import type { BaseCrawler } from "@/lib/crawlers/base";
+import type { BaseCrawler, CrawledItem } from "@/lib/crawlers/base";
 
 interface CollectResult {
   source: string;
@@ -22,6 +22,9 @@ interface CollectResult {
   errorMessage?: string;
 }
 
+// LLM 并发数（可通过环境变量调整）
+const LLM_CONCURRENCY = parseInt(process.env.LLM_CONCURRENCY || "5", 10);
+
 function getWeekNumber(date: Date = new Date()): string {
   const year = date.getFullYear();
   const start = new Date(year, 0, 1);
@@ -30,46 +33,65 @@ function getWeekNumber(date: Date = new Date()): string {
   return `${year}-W${String(week).padStart(2, "0")}`;
 }
 
+/** 并发处理：分批并行调用 LLM，每批 LLM_CONCURRENCY 条 */
+async function processBatch(items: CrawledItem[], source: string): Promise<number> {
+  let itemsNew = 0;
+
+  for (let i = 0; i < items.length; i += LLM_CONCURRENCY) {
+    const batch = items.slice(i, i + LLM_CONCURRENCY);
+
+    const results = await Promise.allSettled(
+      batch.map(async (item) => {
+        console.log(`[Pipeline] LLM 分析: ${item.title.slice(0, 50)}`);
+        const analysis = await analyzeArticle(item.title, item.rawContent);
+
+        // 过滤不相关内容
+        if (!analysis.keep || analysis.relevanceScore < 3) {
+          console.log(
+            `[Pipeline] 跳过低相关性: ${item.title.slice(0, 50)} (score: ${analysis.relevanceScore})`
+          );
+          return false;
+        }
+
+        // 入库
+        await db.insert(schema.articles).values({
+          title: item.title,
+          url: item.url,
+          source,
+          author: item.author || null,
+          summary: analysis.summary,
+          category: analysis.category,
+          tags: JSON.stringify(analysis.tags),
+          keyPoints: JSON.stringify(analysis.keyPoints),
+          relevanceScore: analysis.relevanceScore,
+          publishedAt: item.publishedAt || new Date().toISOString(),
+          collectedAt: new Date().toISOString(),
+          weekNumber: getWeekNumber(),
+          rawContent: item.rawContent,
+        });
+        return true;
+      })
+    );
+
+    for (const r of results) {
+      if (r.status === "fulfilled" && r.value) itemsNew++;
+      if (r.status === "rejected") {
+        console.warn(`[Pipeline] LLM 分析失败:`, r.reason);
+      }
+    }
+  }
+
+  return itemsNew;
+}
+
 async function runCrawler(crawler: BaseCrawler): Promise<CollectResult> {
   const startTime = Date.now();
   console.log(`[Pipeline] 开始采集: ${crawler.name}`);
 
   try {
     const items = await crawler.collect(db, 2);
-    let itemsNew = 0;
 
-    for (const item of items) {
-      // LLM 分析
-      console.log(`[Pipeline] LLM 分析: ${item.title.slice(0, 50)}`);
-      const analysis = await analyzeArticle(item.title, item.rawContent);
-
-      // 过滤不相关内容
-      if (!analysis.keep || analysis.relevanceScore < 3) {
-        console.log(
-          `[Pipeline] 跳过低相关性: ${item.title.slice(0, 50)} (score: ${analysis.relevanceScore})`
-        );
-        continue;
-      }
-
-      // 入库
-      await db.insert(schema.articles).values({
-        title: item.title,
-        url: item.url,
-        source: crawler.source,
-        author: item.author || null,
-        summary: analysis.summary,
-        category: analysis.category,
-        tags: JSON.stringify(analysis.tags),
-        keyPoints: JSON.stringify(analysis.keyPoints),
-        relevanceScore: analysis.relevanceScore,
-        publishedAt: item.publishedAt || new Date().toISOString(),
-        collectedAt: new Date().toISOString(),
-        weekNumber: getWeekNumber(),
-        rawContent: item.rawContent,
-      });
-
-      itemsNew++;
-    }
+    const itemsNew = await processBatch(items, crawler.source);
 
     // 记录采集日志
     await db.insert(schema.crawlerLogs).values({

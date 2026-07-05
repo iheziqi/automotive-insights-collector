@@ -16,9 +16,13 @@ function getClient(): OpenAI {
   return _client;
 }
 
+// 周报总结用高质量模型
 const MODEL = process.env.LLM_MODEL || "deepseek-chat";
 
-// ==================== 处理单条信息 ====================
+// 批量文章分析用快速便宜模型（如 deepseek-chat 本身就是高性价比模型）
+const FAST_MODEL = process.env.LLM_FAST_MODEL || "deepseek-chat";
+
+// ==================== 处理单条信息（快速模型） ====================
 
 interface ArticleAnalysis {
   summary: string;
@@ -46,10 +50,13 @@ export async function analyzeArticle(
   content: string
 ): Promise<ArticleAnalysis & { keep: boolean }> {
   const response = await getClient().chat.completions.create({
-    model: MODEL,
+    model: FAST_MODEL,
     messages: [
       { role: "system", content: ANALYSIS_SYSTEM_PROMPT },
-      { role: "user", content: `标题：${title}\n\n内容：${content.slice(0, 6000)}` },
+      {
+        role: "user",
+        content: `标题：${title}\n\n内容：${content.slice(0, 6000)}`,
+      },
     ],
     temperature: 0.3,
     max_tokens: 1000,
@@ -79,7 +86,7 @@ export async function analyzeArticle(
   }
 }
 
-// ==================== 生成周报摘要 ====================
+// ==================== 生成周报摘要（高质量模型） ====================
 
 const WEEKLY_SUMMARY_PROMPT = `你是一个新能源汽车行业分析师，负责为控制器研发部门生成每周行业动态周报。
 
@@ -99,7 +106,12 @@ const WEEKLY_SUMMARY_PROMPT = `你是一个新能源汽车行业分析师，负�
 }`;
 
 export async function generateWeeklyReport(
-  articles: { title: string; summary: string; category: string; keyPoints: string[] }[]
+  articles: {
+    title: string;
+    summary: string;
+    category: string;
+    keyPoints: string[];
+  }[]
 ): Promise<{
   overview: string;
   highlights: { title: string; description: string; impact: string }[];
@@ -117,7 +129,10 @@ export async function generateWeeklyReport(
     model: MODEL,
     messages: [
       { role: "system", content: WEEKLY_SUMMARY_PROMPT },
-      { role: "user", content: `本周收集到 ${articles.length} 条信息：\n\n${articlesText}` },
+      {
+        role: "user",
+        content: `本周收集到 ${articles.length} 条信息：\n\n${articlesText}`,
+      },
     ],
     temperature: 0.5,
     max_tokens: 2000,
